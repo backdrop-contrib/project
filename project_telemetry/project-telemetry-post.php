@@ -73,7 +73,6 @@ backdrop_bootstrap(BACKDROP_BOOTSTRAP_DATABASE);
 // we'll settle for checking that the table exists.
 if (db_table_exists('project_telemetry_raw')) {
   $site_key = $_SERVER['HTTP_X_SITE_KEY'];
-  $ip_address = ip_address();
 
   foreach ($telemetry_data as $project_name => $project_data) {
     // Get any version information if specified.
@@ -143,43 +142,52 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
     return;
   }
 
-  // Keep the time of this site's first report across reports, so that sites
-  // which report only once (test runs, demos) can be left out of the counts.
-  $first_seen = db_query('SELECT MIN(first_seen) FROM {project_telemetry_raw} WHERE project_name = :project_name AND site_key = :site_key', array(
-    ':project_name' => $project_name,
-    ':site_key' => $site_key,
-  ))->fetchField();
-  if (!$first_seen) {
-    $first_seen = REQUEST_TIME;
-  }
-
-  // Delete previous entries.
-  db_delete('project_telemetry_raw')
-    ->condition('project_name', $project_name)
-    ->condition('site_key', $site_key)
-    ->execute();
-
-  // Use multi-value insert to save all the new values.
-  $query = db_insert('project_telemetry_raw')
-    ->fields(array('project_nid', 'project_name', 'site_key', 'timestamp', 'first_seen', 'version', 'item_key', 'item_value'));
-  foreach ($project_data as $key => $value) {
-    // Only save the allowed values.
-    if (!array_key_exists($key, $telemetry_settings['allowed_values'])) {
-      continue;
+  // Read, delete and insert in one transaction, so a failed insert does not
+  // lose the site's previous report.
+  $transaction = db_transaction();
+  try {
+    // Keep the time of this site's first report across reports, so that sites
+    // which report only once (test runs, demos) can be left out of the counts.
+    $first_seen = db_query('SELECT MIN(first_seen) FROM {project_telemetry_raw} WHERE project_name = :project_name AND site_key = :site_key', array(
+      ':project_name' => $project_name,
+      ':site_key' => $site_key,
+    ))->fetchField();
+    if (!$first_seen) {
+      $first_seen = REQUEST_TIME;
     }
 
-    $query->values(array(
-      'project_name' => $project_name,
-      'site_key' => $site_key,
-      'timestamp' => REQUEST_TIME,
-      'first_seen' => $first_seen,
-      //'version_api' => $project_api_version,
-      'version' => $project_version,
-      'project_nid' => $project_nid,
-      'release_nid' => $release_nid,
-      'item_key' => $key,
-      'item_value' => $value,
-    ));
+    // Delete previous entries.
+    db_delete('project_telemetry_raw')
+      ->condition('project_name', $project_name)
+      ->condition('site_key', $site_key)
+      ->execute();
+
+    // Use multi-value insert to save all the new values.
+    $query = db_insert('project_telemetry_raw')
+      ->fields(array('project_nid', 'project_name', 'site_key', 'timestamp', 'first_seen', 'version', 'release_nid', 'item_key', 'item_value'));
+    foreach ($project_data as $key => $value) {
+      // Only save the allowed values.
+      if (!array_key_exists($key, $telemetry_settings['allowed_values'])) {
+        continue;
+      }
+
+      $query->values(array(
+        'project_name' => $project_name,
+        'site_key' => $site_key,
+        'timestamp' => REQUEST_TIME,
+        'first_seen' => $first_seen,
+        //'version_api' => $project_api_version,
+        'version' => $project_version,
+        'project_nid' => $project_nid,
+        'release_nid' => (int) $release_nid,
+        'item_key' => $key,
+        'item_value' => $value,
+      ));
+    }
+    $query->execute();
   }
-  $query->execute();
+  catch (Exception $e) {
+    $transaction->rollback();
+    throw $e;
+  }
 }

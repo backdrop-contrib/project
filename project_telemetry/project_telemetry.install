@@ -124,7 +124,7 @@ function project_telemetry_schema() {
     'indexes' => array(
       'timestamp' => array('timestamp'),
       'project_nid_item_key' => array('project_nid', 'item_key'),
-      'release_nid_item_key' => array('project_nid', 'item_key'),
+      'release_nid_item_key' => array('release_nid', 'item_key'),
     ),
   );
 
@@ -149,4 +149,14 @@ function project_telemetry_update_1000() {
       ->expression('first_seen', 'timestamp')
       ->execute();
   }
+}
+
+/**
+ * Fix the release_nid_item_key index, which was on project_nid.
+ */
+function project_telemetry_update_1001() {
+  if (db_index_exists('project_telemetry_raw', 'release_nid_item_key')) {
+    db_drop_index('project_telemetry_raw', 'release_nid_item_key');
+  }
+  db_add_index('project_telemetry_raw', 'release_nid_item_key', array('release_nid', 'item_key'));
 }
