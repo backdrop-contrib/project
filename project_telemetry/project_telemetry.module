@@ -154,11 +154,11 @@ function project_telemetry_admin_paths() {
  */
 function project_telemetry_cron() {
   // Throttle to only once every 6 hours.
-  $last_run = state_get('telemetry_cron_last', 0);
+  $last_run = state_get('project_telemetry_cron_last', 0);
   $interval = 21600;
   if ($last_run + $interval < REQUEST_TIME) {
     project_telemetry_delete_stale_data();
-    state_set('telemetry_cron_last', REQUEST_TIME);
+    state_set('project_telemetry_cron_last', REQUEST_TIME);
   }
 }
 
