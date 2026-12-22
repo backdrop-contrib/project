@@ -40,15 +40,27 @@ else {
 }
 define('BACKDROP_ROOT', $backdrop_root);
 
-// Collect JSON from the POST request.
-$json = file_get_contents('php://input');
+// Collect JSON from the POST request. A report from core is a few hundred
+// bytes, so read no more than 64 KB.
+$max_bytes = 65536;
+$json = file_get_contents('php://input', FALSE, NULL, 0, $max_bytes + 1);
 $telemetry_data = json_decode($json, TRUE);
 
 // Basic error checking.
 $error_output = NULL;
-if ($telemetry_data === NULL) {
+if (strlen($json) > $max_bytes) {
+  $error_output = array(
+    'error' => 'POST request is too large, no data saved.',
+  );
+}
+elseif (!is_array($telemetry_data)) {
   $error_output = array(
     'error' => 'POST request did not contain valid JSON.',
+  );
+}
+elseif (count($telemetry_data) > 100) {
+  $error_output = array(
+    'error' => 'POST request has data for too many projects, no data saved.',
   );
 }
 elseif (!isset($_SERVER['HTTP_X_SITE_KEY'])) {
@@ -56,8 +68,15 @@ elseif (!isset($_SERVER['HTTP_X_SITE_KEY'])) {
     'error' => 'No X-Site-Key header specified, no data saved.',
   );
 }
+// Core sends an HMAC-SHA256 in URL-safe base64, which is 43 characters.
+// @see _telemetry_site_key()
+elseif (!preg_match('/^[A-Za-z0-9_-]{43}$/', $_SERVER['HTTP_X_SITE_KEY'])) {
+  $error_output = array(
+    'error' => 'X-Site-Key header is not valid, no data saved.',
+  );
+}
 if ($error_output) {
-  header('Content-Type', 'application/json');
+  header('Content-Type: application/json');
   echo json_encode($error_output, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   exit();
 }
@@ -76,12 +95,31 @@ if (db_table_exists('project_telemetry_raw')) {
   $ip_address = ip_address();
 
   foreach ($telemetry_data as $project_name => $project_data) {
-    // Get any version information if specified.
-    $project_version = NULL;
+    // Project machine names are lowercase letters, numbers and underscores.
+    if (!preg_match('/^[a-z0-9_]{1,255}$/', $project_name) || !is_array($project_data)) {
+      continue;
+    }
+
+    // Get any version information if specified. The version column cannot be
+    // NULL, so a missing version is saved as an empty string.
+    $project_version = '';
     if (isset($project_data['version'])) {
-      $project_version = $project_data['version'];
+      if (is_scalar($project_data['version']) && strlen($project_data['version']) <= 255) {
+        $project_version = (string) $project_data['version'];
+      }
       unset($project_data['version']);
     }
+
+    // Keep only single values that fit the item_key and item_value columns.
+    foreach ($project_data as $key => $value) {
+      if (strlen($key) > 255 || !is_scalar($value) || strlen($value) > 1024) {
+        unset($project_data[$key]);
+      }
+      else {
+        $project_data[$key] = (string) $value;
+      }
+    }
+
     _project_telemetry_save($site_key, $project_name, $project_version, $project_data);
   }
 }
@@ -107,6 +145,24 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
       ':project_name' => $project_name,
     ])->fetchField();
 
+    // Skip names that are not projects on this server, and projects that have
+    // no Telemetry settings yet, without querying further.
+    $telemetry_settings = FALSE;
+    if ($project_nid) {
+      $telemetry_settings = db_query('SELECT * FROM {project_telemetry} WHERE project_nid = :project_nid', [
+        ':project_nid' => $project_nid,
+      ])->fetchAssoc();
+    }
+    if (!$telemetry_settings || !$telemetry_settings['enabled']) {
+      $project_info[$project_name . '-' . $project_version] = array(
+        'project_nid' => $project_nid,
+        'release_nid' => NULL,
+        'telemetry_settings' => array('enabled' => FALSE),
+      );
+      return;
+    }
+    $telemetry_settings['allowed_values'] = unserialize($telemetry_settings['allowed_values']);
+
     if (db_table_exists('project_release')) {
       $release_nid = db_query('SELECT nid FROM {project_release} WHERE project_nid = :project_nid AND version = :version', [
         ':project_nid' => $project_nid,
@@ -116,11 +172,6 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
     else {
       $release_nid = NULL;
     }
-
-    $telemetry_settings = db_query('SELECT * FROM {project_telemetry} WHERE project_nid = :project_nid', [
-      ':project_nid' => $project_nid,
-    ])->fetchAssoc();
-    $telemetry_settings['allowed_values'] = unserialize($telemetry_settings['allowed_values']);
 
     // Statically cache all values.
     $project_info[$project_name . '-' . $project_version] = array(
