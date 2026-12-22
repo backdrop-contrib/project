@@ -143,6 +143,16 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
     return;
   }
 
+  // Keep the time of this site's first report across reports, so that sites
+  // which report only once (test runs, demos) can be left out of the counts.
+  $first_seen = db_query('SELECT MIN(first_seen) FROM {project_telemetry_raw} WHERE project_name = :project_name AND site_key = :site_key', array(
+    ':project_name' => $project_name,
+    ':site_key' => $site_key,
+  ))->fetchField();
+  if (!$first_seen) {
+    $first_seen = REQUEST_TIME;
+  }
+
   // Delete previous entries.
   db_delete('project_telemetry_raw')
     ->condition('project_name', $project_name)
@@ -151,7 +161,7 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
 
   // Use multi-value insert to save all the new values.
   $query = db_insert('project_telemetry_raw')
-    ->fields(array('project_nid', 'project_name', 'site_key', 'timestamp', 'version', 'item_key', 'item_value'));
+    ->fields(array('project_nid', 'project_name', 'site_key', 'timestamp', 'first_seen', 'version', 'item_key', 'item_value'));
   foreach ($project_data as $key => $value) {
     // Only save the allowed values.
     if (!array_key_exists($key, $telemetry_settings['allowed_values'])) {
@@ -162,6 +172,7 @@ function _project_telemetry_save($site_key, $project_name, $project_version, arr
       'project_name' => $project_name,
       'site_key' => $site_key,
       'timestamp' => REQUEST_TIME,
+      'first_seen' => $first_seen,
       //'version_api' => $project_api_version,
       'version' => $project_version,
       'project_nid' => $project_nid,

@@ -70,6 +70,13 @@ function project_telemetry_schema() {
         'unsigned' => TRUE,
         'not null' => TRUE,
       ),
+      'first_seen' => array(
+        'description' => 'The Unix timestamp of the first report from this site for this project, kept across reports.',
+        'type' => 'int',
+        'unsigned' => TRUE,
+        'not null' => TRUE,
+        'default' => 0,
+      ),
       'version_api' => array(
         'description' => 'The {project_release}.version_api of the API version requested.',
         'type' => 'varchar',
@@ -124,3 +131,22 @@ function project_telemetry_schema() {
   return $schema;
 }
 
+/**
+ * Add a first_seen column, to leave out sites that reported only once.
+ */
+function project_telemetry_update_1000() {
+  if (!db_field_exists('project_telemetry_raw', 'first_seen')) {
+    db_add_field('project_telemetry_raw', 'first_seen', array(
+      'description' => 'The Unix timestamp of the first report from this site for this project, kept across reports.',
+      'type' => 'int',
+      'unsigned' => TRUE,
+      'not null' => TRUE,
+      'default' => 0,
+    ));
+    // The first report time of existing rows is not known. Treat each one as
+    // new: a real site reports again within about a day and is counted again.
+    db_update('project_telemetry_raw')
+      ->expression('first_seen', 'timestamp')
+      ->execute();
+  }
+}
