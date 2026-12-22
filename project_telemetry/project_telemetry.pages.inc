@@ -236,9 +236,18 @@ function project_telemetry_release_page(Node $node) {
  *     - label: The human-readable label of the allowed value.
  *     - precision: An integer indicating the number of decimals by which to
  *       group items.
+ * @param int $min_age
+ *   The least number of seconds between a site's first and latest report for
+ *   the site to be counted. Defaults to 82800 (23 hours).
  */
-function _project_telemetry_load_aggregates($project_nid, $allowed_values) {
-  $result = db_query('SELECT item_key, item_value, COUNT(item_value) AS item_count FROM {project_telemetry_raw} WHERE project_nid = :project_nid GROUP BY item_key, item_value', array(':project_nid' => $project_nid));
+function _project_telemetry_load_aggregates($project_nid, $allowed_values, $min_age = 82800) {
+  // Only count sites that have reported on more than one day. Core waits a
+  // day between reports, so a site that reported once (a test run, a demo or
+  // an abandoned install) is left out. The margin allows for request timing.
+  $result = db_query('SELECT item_key, item_value, COUNT(item_value) AS item_count FROM {project_telemetry_raw} WHERE project_nid = :project_nid AND timestamp >= first_seen + :min_age GROUP BY item_key, item_value', array(
+    ':project_nid' => $project_nid,
+    ':min_age' => $min_age,
+  ));
 
   // Track the total results in all categories.
   $totals = array();
